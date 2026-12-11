@@ -1,0 +1,16 @@
+{
+  "name": "pulseworks-ai-backend",
+  "version": "1.0.0",
+  "description": "PulseWorks AI Express API",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.3.0",
+    "mongoose": "^9.13.1"
+  }
+}
