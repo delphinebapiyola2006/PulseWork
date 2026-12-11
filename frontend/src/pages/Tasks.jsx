@@ -1,366 +1,195 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { apiFetch } from "../lib/api.js";
+import { connectWorkspaceSocket } from "../lib/socket.js";
 
-const API_URL = "http://localhost:3000/api/tasks";
+export default function Tasks() {
+  const navigate = useNavigate();
 
-const emptyForm = {
-  title: "",
-  description: "",
-  owner: "",
-  status: "todo"
-};
-
-function Tasks() {
   const [tasks, setTasks] = useState([]);
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState(null);
-  const [form, setForm] = useState(emptyForm);
+  const [filter, setFilter] = useState("all");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [socketState, setSocketState] = useState("connecting");
 
-  // GET API - Fetch all tasks
-  const getTasks = () => {
-    setLoading(true);
-
-    fetch(API_URL)
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to load tasks");
-        }
-        return response.json();
-      })
-      .then((data) => setTasks(data))
-      .catch(() => {
-        alert("Could not connect to the backend. Check that the server is running.");
-      })
-      .finally(() => setLoading(false));
-  };
+  const getTasks = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/tasks");
+      setTasks(Array.isArray(data) ? data : data.tasks || []);
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     getTasks();
-  }, []);
 
-  // Handle form input changes
-  const handleChange = (e) => {
-    setForm({
-      ...form,
-      [e.target.name]: e.target.value
-    });
-  };
-
-  // Open Add Task form
-  const openAddForm = () => {
-    setEditingId(null);
-    setForm(emptyForm);
-    setShowForm(true);
-  };
-
-  // GET API - Fetch task by ID
-  const editTask = (id) => {
-    fetch(`${API_URL}/${id}`)
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Task not found");
-        }
-        return response.json();
-      })
-      .then((task) => {
-        setEditingId(task.id);
-
-        setForm({
-          title: task.title,
-          description: task.description || "",
-          owner: task.owner || "",
-          status: task.status
-        });
-
-        setShowForm(true);
-      })
-      .catch(() => {
-        alert("Unable to load this task.");
-      });
-  };
-
-  // POST API - Add task
-  // PUT API - Update task
-  const saveTask = (e) => {
-    e.preventDefault();
-
-    const requestUrl = editingId
-      ? `${API_URL}/${editingId}`
-      : API_URL;
-
-    const method = editingId ? "PUT" : "POST";
-
-    fetch(requestUrl, {
-      method,
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(form)
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to save task");
-        }
-        return response.json();
-      })
-      .then((data) => {
-        if (editingId) {
-          setTasks((previousTasks) =>
-            previousTasks.map((task) =>
-              task.id === editingId ? data.task : task
-            )
-          );
-        } else {
-          setTasks((previousTasks) => [
-            ...previousTasks,
-            data.task
-          ]);
-        }
-
-        setShowForm(false);
-        setEditingId(null);
-        setForm(emptyForm);
-      })
-      .catch(() => {
-        alert("Unable to save task. Please check the backend.");
-      });
-  };
-
-  // DELETE API - Delete task
-  const deleteTask = (id) => {
-    if (!window.confirm("Are you sure you want to delete this task?")) {
+    const socket = connectWorkspaceSocket();
+    if (!socket) {
+      setSocketState("offline");
       return;
     }
 
-    fetch(`${API_URL}/${id}`, {
-      method: "DELETE"
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to delete task");
-        }
-        return response.json();
-      })
-      .then(() => {
-        setTasks((previousTasks) =>
-          previousTasks.filter((task) => task.id !== id)
-        );
-      })
-      .catch(() => {
-        alert("Unable to delete task.");
+    const connected = () => setSocketState("connected");
+    const disconnected = () => setSocketState("offline");
+
+    const refreshTasks = () => getTasks();
+
+    socket.on("connect", connected);
+    socket.on("disconnect", disconnected);
+    socket.on("connect_error", disconnected);
+
+    [
+      "task:created",
+      "task:updated",
+      "task:deleted",
+      "task:document-added",
+      "task:summary-generated"
+    ].forEach((event) => socket.on(event, refreshTasks));
+
+    if (socket.connected) {
+      setSocketState("connected");
+    }
+
+    return () => {
+      socket.off("connect", connected);
+      socket.off("disconnect", disconnected);
+      socket.off("connect_error", disconnected);
+
+      [
+        "task:created",
+        "task:updated",
+        "task:deleted",
+        "task:document-added",
+        "task:summary-generated"
+      ].forEach((event) => socket.off(event, refreshTasks));
+    };
+  }, [getTasks]);
+
+  const deleteTask = async (id) => {
+    if (
+      !window.confirm(
+        "Are you sure you want to delete this task and its uploaded documents?"
+      )
+    ) {
+      return;
+    }
+
+    try {
+      await apiFetch(`/api/tasks/${id}`, {
+        method: "DELETE"
       });
+
+      setTasks((items) =>
+        items.filter((task) => task.id !== id)
+      );
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
-  // Close form
-  const closeForm = () => {
-    setShowForm(false);
-    setEditingId(null);
-    setForm(emptyForm);
-  };
+  const filtered = tasks.filter(
+    (task) => filter === "all" || task.status === filter
+  );
+
+  const count = (status) =>
+    tasks.filter((task) => task.status === status).length;
 
   return (
     <section>
+      <div className="workspace-topbar">
+        <strong>PulseWorks</strong>
 
-      {/* Page Heading */}
-      <div className="page-heading">
+        <span className={`live-indicator ${socketState}`}>
+          <i />
+          {socketState === "connected" ? "Live" : "Offline"}
+        </span>
+      </div>
+
+      <div className="tasks-layout-heading">
         <div>
           <p className="eyebrow">WORKSPACE / TASKS</p>
-          <h1>Task management</h1>
+          <h1>Tasks</h1>
           <p className="page-subtitle">
-            Create, organize and track your team's work.
+            Plan work, manage documents and review AI reports.
           </p>
         </div>
 
         <button
           className="primary-button"
-          onClick={openAddForm}
+          onClick={() => navigate("/tasks/new")}
         >
-          ＋ Add task
+          ＋ New Task
         </button>
       </div>
 
-      {/* Task Statistics */}
       <div className="stats-row">
-
         <div className="stat-card">
           <span className="stat-label">Total tasks</span>
           <strong>{tasks.length}</strong>
-          <span className="stat-foot">
-            Across your workspace
-          </span>
+          <span className="stat-foot">Workspace tasks</span>
         </div>
 
         <div className="stat-card">
           <span className="stat-label">To do</span>
-          <strong>
-            {tasks.filter((task) => task.status === "todo").length}
-          </strong>
-          <span className="stat-foot">
-            Waiting to start
-          </span>
+          <strong>{count("todo")}</strong>
+          <span className="stat-foot">Waiting to start</span>
         </div>
 
         <div className="stat-card">
-          <span className="stat-label">In progress</span>
-          <strong>
-            {tasks.filter((task) => task.status === "in progress").length}
-          </strong>
-          <span className="stat-foot">
-            Currently active
-          </span>
+          <span className="stat-label">Completed</span>
+          <strong>{count("completed")}</strong>
+          <span className="stat-foot">Finished tasks</span>
         </div>
-
       </div>
 
-      {/* Add / Edit Task Form */}
-      {showForm && (
-        <div className="form-panel">
-
-          <div className="form-heading">
-            <div>
-              <p className="eyebrow">
-                {editingId ? "UPDATE DETAILS" : "NEW WORK ITEM"}
-              </p>
-
-              <h2>
-                {editingId ? "Edit task" : "Add a task"}
-              </h2>
-            </div>
-
-            <button
-              className="icon-button"
-              onClick={closeForm}
-              aria-label="Close form"
-            >
-              ×
-            </button>
-          </div>
-
-          <form onSubmit={saveTask} className="data-form">
-
-            <label>
-              Task title
-              <input
-                name="title"
-                value={form.title}
-                onChange={handleChange}
-                placeholder="e.g. Prepare project report"
-                required
-              />
-            </label>
-
-            <label>
-              Owner
-              <input
-                name="owner"
-                value={form.owner}
-                onChange={handleChange}
-                placeholder="e.g. Alex"
-                required
-              />
-            </label>
-
-            <label className="full-field">
-              Description
-              <textarea
-                name="description"
-                value={form.description}
-                onChange={handleChange}
-                placeholder="Add a short description..."
-                rows="3"
-              />
-            </label>
-
-            {editingId && (
-              <label>
-                Status
-                <select
-                  name="status"
-                  value={form.status}
-                  onChange={handleChange}
-                >
-                  <option value="todo">To do</option>
-                  <option value="in progress">In progress</option>
-                  <option value="completed">Completed</option>
-                </select>
-              </label>
-            )}
-
-            {!editingId && (
-              <p className="form-hint">
-                New tasks are automatically created with status "todo".
-              </p>
-            )}
-
-            <div className="form-actions full-field">
-
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={closeForm}
-              >
-                Cancel
-              </button>
-
-              <button
-                type="submit"
-                className="primary-button"
-              >
-                {editingId ? "Save changes" : "Create task"}
-              </button>
-
-            </div>
-
-          </form>
-        </div>
-      )}
-
-      {/* All Tasks Heading */}
-      <div className="section-heading">
-        <div>
-          <h2>All tasks</h2>
-          <p>Manage your current work items</p>
-        </div>
-
-        <span className="count-pill">
-          {tasks.length} tasks
-        </span>
+      <div className="task-filters">
+        {[
+          { value: "all", label: "All" },
+          { value: "todo", label: "To do" },
+          { value: "in progress", label: "Doing" },
+          { value: "completed", label: "Done" }
+        ].map((item) => (
+          <button
+            key={item.value}
+            className={
+              filter === item.value
+                ? "filter-button selected"
+                : "filter-button"
+            }
+            onClick={() => setFilter(item.value)}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
-      {/* Task Cards */}
+      {error && <div className="error-banner">{error}</div>}
+
       {loading ? (
+        <div className="empty-state">Loading tasks...</div>
+      ) : filtered.length === 0 ? (
         <div className="empty-state">
-          Loading tasks...
-        </div>
-      ) : tasks.length === 0 ? (
-        <div className="empty-state">
-
           <div className="empty-icon">▦</div>
-
-          <h3>No tasks yet</h3>
-
-          <p>
-            Create your first task to get started.
-          </p>
+          <h3>No tasks found</h3>
+          <p>Create your first task to get started.</p>
 
           <button
             className="primary-button"
-            onClick={openAddForm}
+            onClick={() => navigate("/tasks/new")}
           >
-            ＋ Add task
+            ＋ New Task
           </button>
-
         </div>
       ) : (
-        <div className="card-grid">
-
-          {tasks.map((task) => (
-
-            <article className="task-card" key={task.id}>
-
-              <div className="task-card-top">
-
+        <div className="wire-task-grid">
+          {filtered.map((task) => (
+            <article className="wire-task-card" key={task.id}>
+              <div className="wire-card-top">
                 <span className="task-id">
                   TASK-{String(task.id).padStart(3, "0")}
                 </span>
@@ -374,45 +203,86 @@ function Tasks() {
                       : "todo"
                   }`}
                 >
-                  {task.status}
+                  {task.status === "in progress"
+                    ? "Doing"
+                    : task.status === "completed"
+                    ? "Done"
+                    : "To do"}
                 </span>
-
               </div>
 
               <h3>{task.title}</h3>
 
-              <p className="task-description">
+              <div className="wire-status-lines">
+                <span
+                  className={
+                    task.status === "completed"
+                      ? "line-green"
+                      : "line-blue"
+                  }
+                />
+                <span className="line-gold" />
+              </div>
+
+              <p className="wire-description">
                 {task.description || "No description added."}
               </p>
 
-              {/* Edit and Delete Buttons */}
-              <div className="card-actions">
+              <p className="muted-text task-owner-label">
+                Assigned to: {task.owner || "Not assigned"}
+              </p>
 
-                <button
-                  className="secondary-button small-button"
-                  onClick={() => editTask(task.id)}
-                >
-                  Edit
-                </button>
-
-                <button
-                  className="danger-button small-button"
-                  onClick={() => deleteTask(task.id)}
-                >
-                  Delete
-                </button>
-
+              <div className="task-card-meta">
+                <span>
+                  ▤ {task.documents?.length || 0} documents
+                </span>
+                <span>
+                  {task.aiSummary
+                    ? "✦ AI summary ready"
+                    : "AI summary pending"}
+                </span>
               </div>
 
+              {task.documents?.length > 0 && (
+                <div className="task-documents-preview">
+                  {task.documents.slice(0, 2).map((doc) => (
+                    <a
+                      key={doc._id}
+                      href={doc.secureUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      ▤ {doc.originalName}
+                    </a>
+                  ))}
+
+                  {task.documents.length > 2 && (
+                    <small>
+                      +{task.documents.length - 2} more
+                    </small>
+                  )}
+                </div>
+              )}
+
+              <div className="wire-card-actions">
+                <Link to={`/tasks/${task.id}`}>
+                  View report
+                </Link>
+
+                <div className="card-action-links">
+                  <Link to={`/tasks/${task.id}/edit`}>
+                    Edit
+                  </Link>
+
+                  <button onClick={() => deleteTask(task.id)}>
+                    Delete
+                  </button>
+                </div>
+              </div>
             </article>
-
           ))}
-
         </div>
       )}
-
     </section>
   );
 }
-
-export default Tasks;

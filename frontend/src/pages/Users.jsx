@@ -1,183 +1,170 @@
 
 import { useEffect, useState } from "react";
-
-const API_URL = "http://localhost:3000/api/users";
+import { apiFetch } from "../lib/api.js";
+import { connectWorkspaceSocket } from "../lib/socket.js";
 
 const emptyForm = {
   name: "",
   email: "",
-  username: ""
+  username: "",
+  password: ""
 };
 
-function Users() {
+function getTaskList(data) {
+  if (Array.isArray(data)) return data;
+  return data?.tasks || [];
+}
+
+
+function isAssignedToUser(task, user) {
+  const owner = (task.owner || "").trim().toLowerCase();
+
+  return [
+    user.name,
+    user.email,
+    user.username
+  ]
+    .filter(Boolean)
+    .some(
+      (identity) =>
+        owner === identity.trim().toLowerCase()
+    );
+}
+
+export default function Users() {
   const [users, setUsers] = useState([]);
+  const [tasks, setTasks] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState("");
-  const [searchId, setSearchId] = useState("");
+  const [error, setError] = useState("");
 
-  // GET API - Fetch all users
-  const getUsers = () => {
-    setLoading(true);
+  const getData = async () => {
+    try {
+      const [userData, taskData] = await Promise.all([
+        apiFetch("/api/users"),
+        apiFetch("/api/tasks")
+      ]);
 
-    fetch(API_URL)
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to load users");
-        }
-        return response.json();
-      })
-      .then((data) => setUsers(data))
-      .catch(() => {
-        setMessage("Could not connect to the backend. Check that the server is running.");
-      })
-      .finally(() => setLoading(false));
+      setUsers(Array.isArray(userData) ? userData : userData.users || []);
+      setTasks(getTaskList(taskData));
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    getUsers();
+    getData();
+
+    const socket = connectWorkspaceSocket();
+    if (!socket) return;
+
+    const refresh = () => getData();
+
+    [
+      "user:created",
+      "user:updated",
+      "user:deleted",
+      "task:created",
+      "task:updated",
+      "task:deleted"
+    ].forEach((event) => socket.on(event, refresh));
+
+    return () => {
+      [
+        "user:created",
+        "user:updated",
+        "user:deleted",
+        "task:created",
+        "task:updated",
+        "task:deleted"
+      ].forEach((event) => socket.off(event, refresh));
+    };
   }, []);
 
-  // Handle input changes
   const handleChange = (e) => {
-    setForm({
-      ...form,
-      [e.target.name]: e.target.value
-    });
+    setForm({ ...form, [e.target.name]: e.target.value });
   };
 
-  // Open Add User form
-  const openAddForm = () => {
+  const openAdd = () => {
     setEditingId(null);
     setForm(emptyForm);
+    setError("");
     setShowForm(true);
-    setMessage("");
   };
 
-  // Open Update User form
   const editUser = (user) => {
-    setEditingId(user.id);
-
+    setEditingId(user.id ?? user._id);
     setForm({
-      name: user.name,
-      email: user.email,
-      username: user.username
+      name: user.name || "",
+      email: user.email || "",
+      username: user.username || "",
+      password: ""
     });
-
+    setError("");
     setShowForm(true);
-    setMessage("");
   };
 
-  // POST API - Add user
-  // PUT API - Update user
-  const saveUser = (e) => {
+  const saveUser = async (e) => {
     e.preventDefault();
+    setError("");
 
-    const url = editingId
-      ? `${API_URL}/${editingId}`
-      : API_URL;
+    try {
+      const payload = { ...form };
+      if (editingId && !payload.password) delete payload.password;
 
-    const method = editingId ? "PUT" : "POST";
-
-    fetch(url, {
-      method,
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(form)
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to save user");
+      const data = await apiFetch(
+        editingId ? `/api/users/${editingId}` : "/api/users",
+        {
+          method: editingId ? "PUT" : "POST",
+          body: JSON.stringify(payload)
         }
-        return response.json();
-      })
-      .then((data) => {
-        if (editingId) {
-          setUsers((previousUsers) =>
-            previousUsers.map((user) =>
-              user.id === editingId ? data.user : user
-            )
-          );
+      );
 
-          setMessage("User updated successfully.");
-        } else {
-          setUsers((previousUsers) => [
-            ...previousUsers,
-            data.user
-          ]);
-
-          setMessage("User added successfully.");
-        }
-
-        setShowForm(false);
-        setEditingId(null);
-        setForm(emptyForm);
-      })
-      .catch(() => {
-        setMessage("Unable to save user. Please check the backend.");
-      });
-  };
-
-  // DELETE API - Delete user
-  const deleteUser = (id) => {
-    if (!window.confirm("Are you sure you want to delete this user?")) {
-      return;
+      await getData();
+      setShowForm(false);
+      setEditingId(null);
+      setForm(emptyForm);
+    } catch (err) {
+      setError(err.message);
     }
-
-    fetch(`${API_URL}/${id}`, {
-      method: "DELETE"
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Unable to delete user");
-        }
-        return response.json();
-      })
-      .then(() => {
-        setUsers((previousUsers) =>
-          previousUsers.filter((user) => user.id !== id)
-        );
-
-        setMessage("User deleted successfully.");
-      })
-      .catch(() => {
-        setMessage("Unable to delete user.");
-      });
   };
 
-  // Close form
+  const deleteUser = async (user) => {
+    if (!window.confirm(`Delete ${user.name} from this workspace?`)) return;
+
+    try {
+      await apiFetch(`/api/users/${user.id ?? user._id}`, {
+        method: "DELETE"
+      });
+      await getData();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const closeForm = () => {
     setShowForm(false);
     setEditingId(null);
     setForm(emptyForm);
   };
 
-  // Search users by ID
-  const filteredUsers = users.filter((user) =>
-    searchId.trim() === ""
-      ? true
-      : String(user.id) === searchId.trim()
-  );
-
   return (
     <section>
-
       <div className="page-heading">
         <div>
           <p className="eyebrow">WORKSPACE / USERS</p>
           <h1>Team members</h1>
           <p className="page-subtitle">
-            View and manage the people in your workspace.
+            View and manage everyone in your PulseWorks workspace.
           </p>
         </div>
 
-        <button
-          className="primary-button"
-          onClick={openAddForm}
-        >
+        <button className="primary-button" onClick={openAdd}>
           ＋ Add user
         </button>
       </div>
@@ -186,30 +173,21 @@ function Users() {
         <div className="stat-card">
           <span className="stat-label">Total users</span>
           <strong>{users.length}</strong>
-          <span className="stat-foot">Registered members</span>
+          <span className="stat-foot">Workspace accounts</span>
         </div>
       </div>
 
-      {message && (
-        <div className="notice">
-          {message}
-        </div>
-      )}
+      {error && <div className="error-banner">{error}</div>}
 
       {showForm && (
         <div className="form-panel">
-
           <div className="form-heading">
             <div>
               <p className="eyebrow">
                 {editingId ? "UPDATE MEMBER" : "NEW MEMBER"}
               </p>
-
-              <h2>
-                {editingId ? "Edit user" : "Add a user"}
-              </h2>
+              <h2>{editingId ? "Edit user" : "Add a user"}</h2>
             </div>
-
             <button
               className="icon-button"
               onClick={closeForm}
@@ -220,14 +198,13 @@ function Users() {
           </div>
 
           <form onSubmit={saveUser} className="data-form">
-
             <label>
               Full name
               <input
                 name="name"
                 value={form.name}
                 onChange={handleChange}
-                placeholder="e.g. Priya Kumar"
+                placeholder="Enter full name"
                 required
               />
             </label>
@@ -244,19 +221,31 @@ function Users() {
               />
             </label>
 
-            <label className="full-field">
+            <label>
               Username
               <input
                 name="username"
                 value={form.username}
                 onChange={handleChange}
-                placeholder="e.g. priyak"
+                placeholder="Choose a username"
                 required
               />
             </label>
 
-            <div className="form-actions full-field">
+            <label>
+              {editingId ? "New password (optional)" : "Temporary password"}
+              <input
+                type="password"
+                name="password"
+                value={form.password}
+                onChange={handleChange}
+                placeholder="At least 8 characters"
+                minLength="8"
+                required={!editingId}
+              />
+            </label>
 
+            <div className="form-actions full-field">
               <button
                 type="button"
                 className="secondary-button"
@@ -264,14 +253,9 @@ function Users() {
               >
                 Cancel
               </button>
-
-              <button
-                type="submit"
-                className="primary-button"
-              >
+              <button type="submit" className="primary-button">
                 {editingId ? "Save changes" : "Create user"}
               </button>
-
             </div>
           </form>
         </div>
@@ -282,96 +266,69 @@ function Users() {
           <h2>All users</h2>
           <p>Workspace member directory</p>
         </div>
-
-        <span className="count-pill">
-          {filteredUsers.length} users
-        </span>
-      </div>
-
-      {/* Search by User ID */}
-      <div className="search-box">
-        <input
-          type="number"
-          min="1"
-          placeholder="Search users by ID (e.g. 1, 2, 3)..."
-          value={searchId}
-          onChange={(e) => setSearchId(e.target.value)}
-        />
+        <span className="count-pill">{users.length} users</span>
       </div>
 
       {loading ? (
-        <div className="empty-state">
-          Loading users...
-        </div>
+        <div className="empty-state">Loading users...</div>
       ) : users.length === 0 ? (
         <div className="empty-state">
-          <div className="empty-icon">♙</div>
           <h3>No users yet</h3>
-          <p>Add a member to your workspace.</p>
-
-          <button
-            className="primary-button"
-            onClick={openAddForm}
-          >
+          <p>Add the first workspace member.</p>
+          <button className="primary-button" onClick={openAdd}>
             ＋ Add user
           </button>
         </div>
-      ) : filteredUsers.length === 0 ? (
-        <div className="empty-state">
-          <h3>No matching users found</h3>
-          <p>Try searching with another user ID.</p>
-        </div>
       ) : (
         <div className="card-grid user-grid">
+          {users.map((user) => {
+            const taskCount = tasks.filter((task) =>
+              isAssignedToUser(task, user)
+            ).length;
 
-          {filteredUsers.map((user) => (
+            return (
+              <article
+                className="user-card"
+                key={user.id ?? user._id}
+              >
+                <div className="user-avatar">
+                  {(user.name || "U").charAt(0).toUpperCase()}
+                </div>
 
-            <article className="user-card" key={user.id}>
+                <span className="user-id">WORKSPACE MEMBER</span>
+                <h3>{user.name}</h3>
+                <p className="user-username">
+                  @{user.username || "member"}
+                </p>
 
-              <div className="user-avatar">
-                {user.name.charAt(0).toUpperCase()}
-              </div>
+                <div className="user-email">{user.email}</div>
 
-              <span className="user-id">
-                MEMBER #{user.id}
-              </span>
+                <div className="user-task-count">
+                  <span>Assigned tasks</span>
+                  <strong>{taskCount}</strong>
+                </div>
 
-              <h3>{user.name}</h3>
+                <span className="role-pill">Workspace account</span>
 
-              <p className="user-username">
-                @{user.username}
-              </p>
-
-              <div className="user-email">
-                {user.email}
-              </div>
-
-              <div className="card-actions">
-
-                <button
-                  className="secondary-button small-button"
-                  onClick={() => editUser(user)}
-                >
-                  Edit
-                </button>
-
-                <button
-                  className="danger-button small-button"
-                  onClick={() => deleteUser(user.id)}
-                >
-                  Delete
-                </button>
-
-              </div>
-
-            </article>
-          ))}
-
+                <div className="card-actions">
+                  <button
+                    className="secondary-button small-button"
+                    onClick={() => editUser(user)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    className="danger-button small-button"
+                    onClick={() => deleteUser(user)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
-
     </section>
   );
 }
-
-export default Users;

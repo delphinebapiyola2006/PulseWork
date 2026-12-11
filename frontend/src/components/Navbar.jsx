@@ -1,6 +1,24 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
+import { disconnectWorkspaceSocket } from "../lib/socket.js";
+import { apiFetch } from "../lib/api.js";
 
-function Navbar() {
+export default function Navbar() {
+  const navigate = useNavigate();
+
+  const logout = () => {
+    apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    disconnectWorkspaceSocket();
+
+    [
+      "pulseworksLoggedIn",
+      "pulseworksCurrentUser",
+      "pulseworksRole",
+      "pulseworksUserId"
+    ].forEach((key) => localStorage.removeItem(key));
+
+    navigate("/login");
+  };
+
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -12,24 +30,33 @@ function Navbar() {
       </div>
 
       <div className="nav-label">WORKSPACE</div>
+
       <nav className="nav-links">
-        <NavLink to="/tasks" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
-          <span className="nav-icon">▦</span>
-          Tasks
+        <NavLink
+          to="/tasks"
+          end
+          className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}
+        >
+          <span className="nav-icon">▦</span> Tasks
         </NavLink>
-        <NavLink to="/users" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
-          <span className="nav-icon">♙</span>
-          Users
+
+        <NavLink
+          to="/users"
+          className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}
+        >
+          <span className="nav-icon">♙</span> Users
         </NavLink>
       </nav>
 
       <div className="sidebar-bottom">
-        <div className="online-dot"></div>
+        <div className="online-dot" />
         <span>API workspace</span>
-        <span className="online-text">Local</span>
+        <span className="online-text">Live</span>
       </div>
+
+      <button className="logout-button" onClick={logout}>
+        ↪ Log out
+      </button>
     </aside>
   );
 }
-
-export default Navbar;
