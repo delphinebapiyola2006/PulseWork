@@ -7,6 +7,5 @@ dist/
 build/
 coverage/
 .DS_Store
-
 backend/logs/
 *.log
