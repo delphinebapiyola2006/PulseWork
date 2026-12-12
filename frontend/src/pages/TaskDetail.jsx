@@ -1,6 +1,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { apiFetch } from "../lib/api.js";
 import { connectWorkspaceSocket } from "../lib/socket.js";
 
@@ -129,7 +131,6 @@ export default function TaskDetail() {
 
   return (
     <section className="detail-page">
-
       <div className="detail-header">
         <div>
           <p className="eyebrow">WORKSPACE / TASKS / REPORT</p>
@@ -164,9 +165,7 @@ export default function TaskDetail() {
       {error && <div className="error-banner">{error}</div>}
 
       <div className="detail-main">
-
         <div className="detail-content">
-
           <div className="wire-card-top">
             <span className="task-id">
               TASK-{String(task.id).padStart(3, "0")}
@@ -342,7 +341,7 @@ export default function TaskDetail() {
             )}
           </div>
 
-          {/* AI SUMMARY */}
+          {/* PROFESSIONAL AI REPORT */}
 
           <div className="report-section ai-report">
             <div className="section-heading">
@@ -372,53 +371,45 @@ export default function TaskDetail() {
               </button>
             </div>
 
-            {task.aiSummary ? (
-              <div className="ai-summary">
-                {task.aiSummary.split("\n").map((line, index) => {
-                  const trimmed = line.trim();
-
-                  if (!trimmed) {
-                    return <div key={index} style={{ height: "8px" }} />;
-                  }
-
-                  if (/^\d+\.\s/.test(trimmed)) {
-                    return (
-                      <h3 key={index} style={{ marginTop: "18px" }}>
-                        {trimmed.replace(/^\d+\.\s*/, "")}
-                      </h3>
-                    );
-                  }
-
-                  if (
-                    /^[A-Z][A-Z\s&-]{2,}:?$/.test(trimmed) ||
-                    /^\*\*.*\*\*$/.test(trimmed)
-                  ) {
-                    return (
-                      <h3 key={index}>
-                        {trimmed.replace(/\*\*/g, "").replace(/:$/, "")}
-                      </h3>
-                    );
-                  }
-
-                  if (/^[-*•]\s/.test(trimmed)) {
-                    return (
-                      <p key={index} style={{ paddingLeft: "12px" }}>
-                        • {trimmed.replace(/^[-*•]\s*/, "")}
-                      </p>
-                    );
-                  }
-
-                  return <p key={index}>{trimmed}</p>;
-                })}
-
+            {summarizing && (
+              <div className="summary-placeholder">
+                <p>Preparing your professional report...</p>
                 <small>
-                  Last generated:{" "}
-                  {task.summaryUpdatedAt
-                    ? new Date(task.summaryUpdatedAt).toLocaleString()
-                    : "—"}
+                  This may take a little time. Please keep this page open.
                 </small>
               </div>
-            ) : (
+            )}
+
+            {task.aiSummary && (
+              <article className="ai-summary professional-report">
+                <header className="report-document-header">
+                  <p className="eyebrow">PULSEWORKS AI</p>
+                  <h2>PROJECT REPORT</h2>
+                  <p>Task progress and activity report</p>
+                </header>
+
+                <div className="report-document-body">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {task.aiSummary}
+                  </ReactMarkdown>
+                </div>
+
+                <footer className="report-document-footer">
+                  <span>
+                    Prepared by PulseWorks AI
+                  </span>
+
+                  <span>
+                    Last generated:{" "}
+                    {task.summaryUpdatedAt
+                      ? new Date(task.summaryUpdatedAt).toLocaleString()
+                      : "—"}
+                  </span>
+                </footer>
+              </article>
+            )}
+
+            {!task.aiSummary && !summarizing && (
               <div className="summary-placeholder">
                 No AI summary yet. Add task details or a supported
                 text-based document, then generate a summary.

@@ -96,7 +96,6 @@ function canViewTask(task, user) {
 }
 
 // Existing workspace task-management permission.
-// Preserved to avoid changing your current edit/upload/delete workflow.
 const canManageTask = () => true;
 
 const emit = (req, event, payload) => {
@@ -110,8 +109,6 @@ const emit = (req, event, payload) => {
 
 // --------------------------------------------------
 // GET ALL TASKS
-// Admin: all tasks
-// Member: only assigned tasks
 // --------------------------------------------------
 
 router.get("/", async (req, res) => {
@@ -148,7 +145,6 @@ router.get("/", async (req, res) => {
 
 // --------------------------------------------------
 // GET SINGLE TASK
-// Members cannot view another member's task
 // --------------------------------------------------
 
 router.get("/:id", async (req, res) => {
@@ -414,7 +410,7 @@ router.delete("/:id/documents/:documentId", async (req, res) => {
 });
 
 // --------------------------------------------------
-// GENERATE AI SUMMARY
+// GENERATE PROFESSIONAL AI SUMMARY
 // --------------------------------------------------
 
 router.post(
@@ -440,95 +436,191 @@ router.post(
 
       if (!process.env.GEMINI_API_KEY) {
         return res.status(503).json({
-          message: "AI is not configured. Add GEMINI_API_KEY to backend environment."
+          message:
+            "AI is not configured. Add GEMINI_API_KEY to backend environment."
         });
       }
 
-      const parts = [];
+      // Download and extract documents concurrently.
+      const documentResults = await Promise.all(
+        (task.documents || []).map(async (doc) => {
+          try {
+            const response = await fetch(doc.secureUrl, {
+              signal: AbortSignal.timeout(15000)
+            });
 
-      for (const doc of task.documents) {
-        const response = await fetch(doc.secureUrl);
+            if (!response.ok) {
+              console.warn(
+                `Unable to download document: ${doc.originalName}`
+              );
+              return "";
+            }
 
-        if (!response.ok) continue;
+            const buffer = Buffer.from(
+              await response.arrayBuffer()
+            );
 
-        const buffer = Buffer.from(
-          await response.arrayBuffer()
-        );
+            const extracted = await extractText({
+              buffer,
+              mimetype: doc.mimeType,
+              originalname: doc.originalName
+            });
 
-        const text = await extractText({
-          buffer,
-          mimetype: doc.mimeType,
-          originalname: doc.originalName
-        });
+            if (!extracted?.trim()) return "";
 
-        if (text.trim()) {
-          parts.push(
-            `DOCUMENT: ${doc.originalName}\n${text.slice(0, 12000)}`
-          );
-        }
-      }
+            return (
+              `DOCUMENT: ${doc.originalName}\n` +
+              extracted.slice(0, 7000)
+            );
+          } catch (error) {
+            console.warn(
+              `Document processing skipped: ${doc.originalName}`,
+              error.message
+            );
+            return "";
+          }
+        })
+      );
+
+      const parts = documentResults.filter(Boolean);
 
       if (!task.description?.trim() && parts.length === 0) {
         return res.status(400).json({
           message:
-            "Add a task description or a text-based PDF, DOCX, TXT or CSV document before generating a summary. Image OCR is not enabled."
+            "Add a task description or a readable document before generating a summary."
         });
       }
 
       const source = [
-        task.title,
-        task.description,
+        `TASK TITLE: ${task.title}`,
+        `TASK DESCRIPTION: ${task.description || "Not provided"}`,
         ...parts
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-        .slice(0, 30000);
+      ].join("\n\n").slice(0, 24000);
 
       const model =
         process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: `Create a clear project task report summary using only the source below. Include: objective, key points, progress or findings, and next actions. Do not invent facts.
+      const prompt = `
+You are a professional project management report writer.
 
-${source}`
-                  }
-                ]
+Create a polished, formal and well-structured business report
+using ONLY the information provided in the source material.
+
+REPORT FORMAT:
+
+# TASK SUMMARY
+
+**Task Title:** Use the supplied task title.
+
+## 1. Executive Summary
+Provide a concise overview of the task.
+
+## 2. Objective
+Explain the purpose and expected outcome of the task.
+
+## 3. Key Information and Work Completed
+Present available work details and important findings
+using clear bullet points.
+
+## 4. Current Status
+Describe progress or status only when supported
+by the source material.
+
+## 5. Pending Activities and Observations
+Identify outstanding work, missing information or
+issues explicitly mentioned in the source.
+
+## 6. Recommended Next Actions
+Give practical, relevant next steps based on the
+available information.
+
+## 7. Conclusion
+Write a short, professional closing paragraph.
+
+WRITING REQUIREMENTS:
+
+- Use formal business English.
+- Use complete, grammatically correct sentences.
+- Use clear headings and properly organized bullet points.
+- Maintain a professional and objective tone.
+- Avoid casual language, repetition and unnecessary wording.
+- Do not invent dates, names, numbers, achievements,
+  completed work or progress.
+- If information is unavailable, clearly state
+  "Not specified in the provided information."
+- Keep the report concise but informative.
+- Return the report in Markdown format.
+
+SOURCE MATERIAL:
+
+${source}
+`;
+
+      // Allow up to 90 seconds for Gemini generation and response parsing.
+      const controller = new AbortController();
+
+      const timeout = setTimeout(() => {
+        controller.abort();
+      }, 90000);
+
+      let response;
+      let data;
+
+      try {
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text: prompt
+                    }
+                  ]
+                }
+              ],
+              generationConfig: {
+                temperature: 0.2,
+                maxOutputTokens: 1100
               }
-            ],
-            generationConfig: {
-              temperature: 0.2,
-              maxOutputTokens: 700
-            }
-          })
-        }
-      );
+            })
+          }
+        );
 
-      const data = await response.json();
+        data = await response.json();
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (!response.ok) {
+        console.error("Gemini API error:", data.error);
+
         return res.status(502).json({
           message:
-            data.error?.message || "AI summary request failed"
+            data.error?.message ||
+            "AI summary generation failed."
         });
       }
 
-      task.aiSummary =
-        data.candidates?.[0]?.content?.parts
-          ?.map((part) => part.text || "")
-          .join("\n")
-          .trim() || "No summary was returned.";
+      const summary = data.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("\n")
+        .trim();
 
+      if (!summary) {
+        return res.status(502).json({
+          message:
+            "AI did not return a summary. Please try again."
+        });
+      }
+
+      task.aiSummary = summary;
       task.summaryUpdatedAt = new Date();
 
       await task.save();
@@ -538,14 +630,27 @@ ${source}`
         title: task.title
       });
 
-      res.json({
+      return res.json({
         message: "AI summary generated",
         task
       });
+
     } catch (error) {
-      res.status(500).json({
+      console.error("AI summary generation error:", error);
+
+      if (
+        error.name === "AbortError" ||
+        error.name === "TimeoutError"
+      ) {
+        return res.status(504).json({
+          message:
+            "AI summary timed out. Please try again."
+        });
+      }
+
+      return res.status(500).json({
         message:
-          error.message || "Unable to generate summary"
+          "Unable to generate the AI summary. Please try again."
       });
     }
   }
